@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo, useState } from "react";
 import {
   View,
   Text,
@@ -13,18 +13,33 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchMyBookings, BookingItem } from "../../../src/api/bookings";
 import { useSession } from "../../../src/store/session";
 
+const ACTIVE_STATUSES = new Set(["PENDING", "ACCEPTED", "ON_THE_WAY", "IN_PROGRESS"]);
+
 export default function CustomerBookingsScreen() {
   const router = useRouter();
   const user = useSession((s) => s.user);
+  const [bucket, setBucket] = useState<"ACTIVE" | "HISTORY">("ACTIVE");
+
   const bookingsQuery = useQuery({
     queryKey: ["bookings", user?.id],
     queryFn: fetchMyBookings,
     enabled: Boolean(user?.id),
-    staleTime: 0,
-    refetchInterval: 5000,
+    staleTime: 15000,
   });
 
-  if (bookingsQuery.isLoading) {
+  const allList = bookingsQuery.data ?? [];
+
+  const { activeList, historyList, visibleList } = useMemo(() => {
+    const active = allList.filter((b) => ACTIVE_STATUSES.has(b.status));
+    const history = allList.filter((b) => !ACTIVE_STATUSES.has(b.status));
+    return {
+      activeList: active,
+      historyList: history,
+      visibleList: bucket === "ACTIVE" ? active : history,
+    };
+  }, [allList, bucket]);
+
+  if (bookingsQuery.isLoading && !bookingsQuery.data) {
     return (
       <View style={styles.center}>
         <ActivityIndicator size="large" color="#38bdf8" />
@@ -32,25 +47,48 @@ export default function CustomerBookingsScreen() {
     );
   }
 
-  const list = bookingsQuery.data ?? [];
-
   return (
     <View style={styles.container}>
+      <View style={styles.segmentRow}>
+        <TouchableOpacity
+          style={[styles.segmentBtn, bucket === "ACTIVE" && styles.segmentActive]}
+          onPress={() => setBucket("ACTIVE")}
+        >
+          <Text style={[styles.segmentText, bucket === "ACTIVE" && styles.segmentTextActive]}>
+            Active ({activeList.length})
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.segmentBtn, bucket === "HISTORY" && styles.segmentActive]}
+          onPress={() => setBucket("HISTORY")}
+        >
+          <Text style={[styles.segmentText, bucket === "HISTORY" && styles.segmentTextActive]}>
+            History ({historyList.length})
+          </Text>
+        </TouchableOpacity>
+      </View>
+
       <FlatList
-        data={list}
+        data={visibleList}
         keyExtractor={(item) => item._id}
         contentContainerStyle={{ padding: 16, gap: 12, flexGrow: 1 }}
         onRefresh={() => void bookingsQuery.refetch()}
-        refreshing={bookingsQuery.isRefetching}
+        refreshing={bookingsQuery.isRefetching && bucket === "ACTIVE"}
         ListEmptyComponent={
           <View style={styles.center}>
-            <Text style={styles.emptyText}>Abhi tak koi booking nahi hui.</Text>
-            <TouchableOpacity
-              style={styles.exploreBtn}
-              onPress={() => router.replace("/(customer)" as never)}
-            >
-              <Text style={styles.exploreBtnText}>Explore Workers</Text>
-            </TouchableOpacity>
+            <Text style={styles.emptyText}>
+              {bucket === "ACTIVE"
+                ? "Abhi koi active booking nahi hai."
+                : "Completed ya cancelled booking history khali hai."}
+            </Text>
+            {bucket === "ACTIVE" ? (
+              <TouchableOpacity
+                style={styles.exploreBtn}
+                onPress={() => router.replace("/(customer)" as never)}
+              >
+                <Text style={styles.exploreBtnText}>Explore Workers</Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         }
         renderItem={({ item }: { item: BookingItem }) => {
@@ -79,7 +117,8 @@ export default function CustomerBookingsScreen() {
                 {item.description}
               </Text>
               <Text style={styles.meta}>
-                Address: {item.addressText} • Fee: PKR {item.quotedVisitFeePkr}
+                {item.serviceMode === "AT_SHOP" ? "At Shop" : "At Home"} • {item.addressText} • PKR{" "}
+                {item.quotedVisitFeePkr}
               </Text>
             </TouchableOpacity>
           );
@@ -91,8 +130,30 @@ export default function CustomerBookingsScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#0b0f17" },
+  segmentRow: {
+    flexDirection: "row",
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: "#151d2b",
+    borderWidth: 1,
+    borderColor: "#263349",
+    alignItems: "center",
+  },
+  segmentActive: {
+    backgroundColor: "#0c2d48",
+    borderColor: "#38bdf8",
+  },
+  segmentText: { color: "#94a3b8", fontSize: 13, fontWeight: "700" },
+  segmentTextActive: { color: "#38bdf8" },
   center: { flex: 1, justifyContent: "center", alignItems: "center", padding: 24, gap: 12 },
-  emptyText: { color: "#94a3b8", fontSize: 15 },
+  emptyText: { color: "#94a3b8", fontSize: 15, textAlign: "center" },
   exploreBtn: {
     backgroundColor: "#38bdf8",
     paddingHorizontal: 18,

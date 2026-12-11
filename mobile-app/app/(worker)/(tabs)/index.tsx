@@ -35,6 +35,8 @@ export default function WorkerDashboardScreen() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [acceptTargetId, setAcceptTargetId] = useState<string | null>(null);
   const [autoRedirected, setAutoRedirected] = useState(false);
+  const [queueFilter, setQueueFilter] = useState<"ACTIVE" | "HISTORY">("ACTIVE");
+  const [workerBucket, setWorkerBucket] = useState<"ACTIVE" | "HISTORY">("ACTIVE");
 
   const profileQuery = useQuery({
     queryKey: ["worker-profile", user?.id],
@@ -47,7 +49,7 @@ export default function WorkerDashboardScreen() {
     queryKey: ["bookings", user?.id],
     queryFn: fetchMyBookings,
     enabled: Boolean(user?.id),
-    staleTime: 0,
+    staleTime: 15000,
   });
 
   const profile = profileQuery.data;
@@ -172,15 +174,74 @@ export default function WorkerDashboardScreen() {
         </View>
       ) : null}
 
+      {(() => {
+        const activeJobsCount = bookings.filter((b) =>
+          ["ACCEPTED", "ON_THE_WAY", "IN_PROGRESS"].includes(b.status)
+        ).length;
+        const completedJobsCount = bookings.filter((b) => b.status === "COMPLETED").length;
+        const maxSlots = getWorkerMaxSlots(completedJobsCount).maxSlots;
+        const openWarrantyCount = bookings.filter(
+          (b) => b.status === "COMPLETED" && b.warrantyClaim?.status === "OPEN"
+        ).length;
+
+        return (
+          <View style={styles.summaryGrid}>
+            <View style={styles.summaryTile}>
+              <Text style={styles.summaryValue}>
+                {activeJobsCount}/{maxSlots}
+              </Text>
+              <Text style={styles.summaryLabel}>Active Slots</Text>
+            </View>
+            <View style={styles.summaryTile}>
+              <Text style={[styles.summaryValue, { color: "#22c55e" }]}>
+                {completedJobsCount}
+              </Text>
+              <Text style={styles.summaryLabel}>Completed</Text>
+            </View>
+            <View style={styles.summaryTile}>
+              <Text
+                style={[
+                  styles.summaryValue,
+                  { color: openWarrantyCount > 0 ? "#f59e0b" : "#94a3b8" },
+                ]}
+              >
+                {openWarrantyCount}
+              </Text>
+              <Text style={styles.summaryLabel}>Open Claims</Text>
+            </View>
+          </View>
+        );
+      })()}
+
       <View style={styles.sectionHeader}>
         <Text style={styles.sectionTitle}>Jobs Queue</Text>
-        <Text style={styles.sectionCount}>{bookings.length} total</Text>
+        <View style={styles.filterRow}>
+          <TouchableOpacity
+            style={[styles.filterChip, queueFilter === "ACTIVE" && styles.filterChipActive]}
+            onPress={() => setQueueFilter("ACTIVE")}
+          >
+            <Text style={[styles.filterText, queueFilter === "ACTIVE" && styles.filterTextActive]}>
+              Active ({bookings.filter((b) => !["COMPLETED", "CANCELLED", "REJECTED"].includes(b.status)).length})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.filterChip, queueFilter === "HISTORY" && styles.filterChipActive]}
+            onPress={() => setQueueFilter("HISTORY")}
+          >
+            <Text style={[styles.filterText, queueFilter === "HISTORY" && styles.filterTextActive]}>
+              History ({bookings.filter((b) => ["COMPLETED", "CANCELLED", "REJECTED"].includes(b.status)).length})
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {actionError ? <Text style={styles.errorBanner}>{actionError}</Text> : null}
 
       <FlatList
-        data={bookings}
+        data={bookings.filter((b) => {
+          const isHistory = ["COMPLETED", "CANCELLED", "REJECTED"].includes(b.status);
+          return queueFilter === "ACTIVE" ? !isHistory : isHistory;
+        })}
         keyExtractor={(b) => b._id}
         contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 32 }}
         refreshControl={
@@ -487,6 +548,57 @@ const styles = StyleSheet.create({
   completeBtn: { backgroundColor: "#10b981", paddingHorizontal: 14, paddingVertical: 9, borderRadius: 8 },
   darkBtnText: { color: "#090d14", fontWeight: "700", fontSize: 12 },
   lightBtnText: { color: "#fca5a5", fontWeight: "700", fontSize: 12 },
+  summaryGrid: {
+    flexDirection: "row",
+    gap: 10,
+    paddingHorizontal: 16,
+    marginTop: 10,
+  },
+  summaryTile: {
+    flex: 1,
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1f2937",
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    alignItems: "center",
+    gap: 2,
+  },
+  summaryValue: {
+    color: "#38bdf8",
+    fontSize: 17,
+    fontWeight: "800",
+  },
+  summaryLabel: {
+    color: "#94a3b8",
+    fontSize: 11,
+    fontWeight: "600",
+  },
+  filterRow: {
+    flexDirection: "row",
+    gap: 6,
+  },
+  filterChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: "#111827",
+    borderWidth: 1,
+    borderColor: "#1f2937",
+  },
+  filterChipActive: {
+    backgroundColor: "#0c2d48",
+    borderColor: "#38bdf8",
+  },
+  filterText: {
+    color: "#94a3b8",
+    fontSize: 11,
+    fontWeight: "700",
+  },
+  filterTextActive: {
+    color: "#38bdf8",
+  },
   emptyBox: {
     backgroundColor: "#111827",
     borderWidth: 1,

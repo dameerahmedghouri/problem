@@ -22,6 +22,10 @@ import {
 import { WarrantyTrackerCard } from "../../../src/components/WarrantyTrackerCard";
 import { MapboxPinMap } from "../../../src/components/MapboxPinMap";
 import { APP_RULES } from "../../../src/config/rules.config";
+import { evaluateTargetTiming } from "../../../src/utils/bookingTiming";
+import { useLiveLocation } from "../../../src/realtime/useLiveLocation";
+import { StatusPill } from "../../../src/ui/StatusPill";
+import { CountdownBadge } from "../../../src/ui/CountdownBadge";
 
 const STEPS = ["PENDING", "ACCEPTED", "ON_THE_WAY", "IN_PROGRESS", "COMPLETED"] as const;
 
@@ -158,7 +162,7 @@ export default function CustomerBookingDetailScreen() {
     >
       <View style={styles.card}>
         <View style={styles.topMetaRow}>
-          <Text style={styles.status}>{booking.status}</Text>
+          <StatusPill status={booking.status} />
           <Text style={styles.feeText}>
             {booking.serviceMode === "AT_SHOP" ? "AT SHOP" : "AT HOME"} • PKR {booking.quotedVisitFeePkr}
           </Text>
@@ -181,16 +185,46 @@ export default function CustomerBookingDetailScreen() {
         {booking.commitment?.label ? (
           <Text style={styles.commitmentText}>Commitment: {booking.commitment.label}</Text>
         ) : null}
+        {(() => {
+          if (!booking.commitment || !["ACCEPTED", "ON_THE_WAY"].includes(booking.status)) return null;
+          const targetIso =
+            booking.commitment.scheduledForIso ||
+            new Date(
+              new Date(booking.updatedAt).getTime() +
+                (booking.commitment.etaMinutes ?? 30) * 60000
+            ).toISOString();
+          const timing = evaluateTargetTiming(targetIso);
+          if (timing.status === "LATE") {
+            return (
+              <View style={{ gap: 8, marginTop: 6 }}>
+                <Text style={styles.errorText}>
+                  Worker committed time se {timing.minutesRemainingOrLate} min late hai. Aap wait kar sakte hain ya booking cancel kar sakte hain.
+                </Text>
+                <TouchableOpacity
+                  style={styles.mapLinkBtn}
+                  onPress={() =>
+                    setFeedbackMsg(
+                      "Aap ne worker ke liye wait karna choose kiya hai — live location track hoti rahegi."
+                    )
+                  }
+                >
+                  <Text style={styles.mapLinkText}>Wait for Worker</Text>
+                </TouchableOpacity>
+              </View>
+            );
+          }
+          return <CountdownBadge targetIso={targetIso} prefix="Worker Arrival" />;
+        })()}
         <Text style={styles.desc}>{booking.description}</Text>
       </View>
 
-      {((booking.status === "ON_THE_WAY" && booking.liveWorkerLocation) ||
+      {((booking.status === "ON_THE_WAY" && realtimeWorkerLoc) ||
         (worker?.location?.coordinates?.length === 2 &&
           (booking.status === "ACCEPTED" || booking.status === "IN_PROGRESS"))) ? (
         <View style={styles.card}>
           <View style={styles.topMetaRow}>
             <Text style={styles.reviewTitle}>
-            {booking.status === "ON_THE_WAY" && booking.liveWorkerLocation
+            {booking.status === "ON_THE_WAY" && realtimeWorkerLoc
               ? "Live Worker Location (En Route)"
               : `Worker Location (${worker?.areaName || "Area"})`}
           </Text>
@@ -198,12 +232,12 @@ export default function CustomerBookingDetailScreen() {
               style={styles.mapLinkBtn}
               onPress={() => {
                 const wLat =
-                  booking.status === "ON_THE_WAY" && booking.liveWorkerLocation
-                    ? booking.liveWorkerLocation.lat
+                  booking.status === "ON_THE_WAY" && realtimeWorkerLoc
+                    ? realtimeWorkerLoc.lat
                     : worker?.location?.coordinates[1];
                 const wLng =
-                  booking.status === "ON_THE_WAY" && booking.liveWorkerLocation
-                    ? booking.liveWorkerLocation.lng
+                  booking.status === "ON_THE_WAY" && realtimeWorkerLoc
+                    ? realtimeWorkerLoc.lng
                     : worker?.location?.coordinates[0];
                 if (typeof wLat !== "number" || typeof wLng !== "number") return;
                 const url = Platform.select({
@@ -218,13 +252,13 @@ export default function CustomerBookingDetailScreen() {
           </View>
           <MapboxPinMap
             lat={
-              booking.status === "ON_THE_WAY" && booking.liveWorkerLocation
-                ? booking.liveWorkerLocation.lat
+              booking.status === "ON_THE_WAY" && realtimeWorkerLoc
+                ? realtimeWorkerLoc.lat
                 : worker!.location!.coordinates[1]
             }
             lng={
-              booking.status === "ON_THE_WAY" && booking.liveWorkerLocation
-                ? booking.liveWorkerLocation.lng
+              booking.status === "ON_THE_WAY" && realtimeWorkerLoc
+                ? realtimeWorkerLoc.lng
                 : worker!.location!.coordinates[0]
             }
             height={180}
@@ -232,12 +266,12 @@ export default function CustomerBookingDetailScreen() {
               {
                 id: worker?.id ?? "worker_pin",
                 lat:
-                  booking.status === "ON_THE_WAY" && booking.liveWorkerLocation
-                    ? booking.liveWorkerLocation.lat
+                  booking.status === "ON_THE_WAY" && realtimeWorkerLoc
+                    ? realtimeWorkerLoc.lat
                     : worker!.location!.coordinates[1],
                 lng:
-                  booking.status === "ON_THE_WAY" && booking.liveWorkerLocation
-                    ? booking.liveWorkerLocation.lng
+                  booking.status === "ON_THE_WAY" && realtimeWorkerLoc
+                    ? realtimeWorkerLoc.lng
                     : worker!.location!.coordinates[0],
                 title: worker?.fullName ?? "Worker",
                 avatarUrl: worker?.avatarUrl,
@@ -262,6 +296,27 @@ export default function CustomerBookingDetailScreen() {
         </View>
       ) : null}
 
+      {booking.status === "COMPLETED" && booking.warrantyClaim?.returnScheduledAt ? (
+        <View style={styles.card}>
+          <Text style={{ color: "#f8fafc", fontSize: 15, fontWeight: "700" }}>Warranty Return Visit Schedule</Text>
+          <Text style={styles.meta}>
+            Worker Return Time: {new Date(booking.warrantyClaim.returnScheduledAt).toLocaleTimeString()}
+          </Text>
+          {Date.now() > new Date(booking.warrantyClaim.returnScheduledAt).getTime() && booking.warrantyClaim.status === "OPEN" ? (
+            <TouchableOpacity
+              style={styles.cancelBtn}
+              onPress={async () => {
+                await updateBookingWarranty(booking._id, { action: "report_late" });
+                setFeedbackMsg("Late warranty visit report record ho gayi.");
+                await queryClient.invalidateQueries({ queryKey: ["booking-detail", id] });
+              }}
+            >
+              <Text style={styles.cancelText}>Report Late Return Visit</Text>
+            </TouchableOpacity>
+          ) : null}
+        </View>
+      ) : null}
+
       {booking.status === "COMPLETED" ? (
         <WarrantyTrackerCard
           bookingId={booking._id}
@@ -270,10 +325,16 @@ export default function CustomerBookingDetailScreen() {
           claimsUsed={claimsUsed}
           hasOpenClaim={hasOpenClaim}
           onSubmitWarrantyClaim={async ({ description }) => {
+            await updateBookingWarranty(booking._id, {
+              action: "claim",
+              reason: description,
+            });
             setClaimsUsed((c) => c + 1);
             setHasOpenClaim(true);
             setErrorMsg(null);
-            setFeedbackMsg(`Warranty claim darj ho gaya: ${description}`);
+            setFeedbackMsg("Warranty claim worker ko bhej diya gaya hai.");
+            await queryClient.invalidateQueries({ queryKey: ["booking-detail", id] });
+            await queryClient.invalidateQueries({ queryKey: ["bookings"] });
           }}
           onReportWarrantyRefusal={async ({ reason }) => {
             setErrorMsg(null);

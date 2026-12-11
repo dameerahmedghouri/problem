@@ -8,6 +8,10 @@ import { logger } from "../shared/utils/logger";
 
 let io: Server | null = null;
 
+export function getIO(): Server | null {
+  return io;
+}
+
 export function initSocket(server: http.Server): Server {
   io = new Server(server, {
     cors: { origin: parseCorsOrigins() },
@@ -32,6 +36,16 @@ export function initSocket(server: http.Server): Server {
   io.on("connection", (socket) => {
     const userId = socket.data.userId as string;
     socket.join(`user:${userId}`);
+    socket.on("booking:join", (bookingId: string) => {
+      if (typeof bookingId === "string" && bookingId.length === 24) {
+        socket.join(`booking:${bookingId}`);
+      }
+    });
+    socket.on("booking:leave", (bookingId: string) => {
+      if (typeof bookingId === "string" && bookingId.length === 24) {
+        socket.leave(`booking:${bookingId}`);
+      }
+    });
     logger.debug({ userId, socketId: socket.id }, "socket_connected");
 
     socket.on("disconnect", (reason) => {

@@ -19,6 +19,9 @@ export interface WarrantyClaimInfo {
   status: "NONE" | "OPEN" | "RESOLVED" | "REFUSED";
   reason?: string;
   refusalReason?: string;
+  returnEtaMinutes?: number;
+  returnScheduledAt?: string;
+  reportedLate?: boolean;
   claimedAt?: string;
   resolvedAt?: string;
 }
@@ -122,7 +125,11 @@ export async function postLiveWorkerLocation(
 
 export async function updateBookingWarranty(
   bookingId: string,
-  payload: { action: "claim" | "resolve" | "refuse"; reason?: string }
+  payload: {
+    action: "claim" | "commit_return" | "resolve" | "refuse" | "report_late";
+    reason?: string;
+    returnEtaMinutes?: number;
+  }
 ): Promise<BookingItem> {
   const res = await api.post(`/bookings/${bookingId}/warranty`, payload);
   return res.data?.data?.booking;

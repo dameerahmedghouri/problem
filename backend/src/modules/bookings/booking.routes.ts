@@ -4,6 +4,10 @@ import mongoose from "mongoose";
 import { BookingModel, BookingStatus } from "./booking.model";
 import { BookingMessageModel } from "./bookingMessage.model";
 import { WorkerProfileModel } from "../workers/worker.model";
+import { RULES, getWarrantyExpiryDate } from "../../domain/rules/rules";
+import { redis } from "../../config/redis";
+import { getIO } from "../../realtime/socket";
+import { reserveWorkerSlotAtomically, releaseWorkerSlot } from "../../domain/slots/slots.service";
 import { UserModel } from "../auth/user.model";
 import { requireAuth, requireRole } from "../../shared/middleware/auth.middleware";
 import { asyncHandler } from "../../shared/middleware/asyncHandler";
@@ -274,7 +278,20 @@ bookingRouter.patch(
 
     booking.status = nextStatus;
     booking.version += 1;
-    await booking.save();
+    try {
+      await booking.save();
+    } catch (saveErr) {
+      if (reservedSlot) {
+        await releaseWorkerSlot(booking.workerUserId, { wasActive: true, completed: false }).catch(() => undefined);
+      }
+      throw saveErr;
+    }
+
+    if (action === "complete") {
+      await releaseWorkerSlot(booking.workerUserId, { wasActive: true, completed: true });
+    } else if (action === "cancel" && ["ACCEPTED", "ON_THE_WAY", "IN_PROGRESS"].includes(prevStatus)) {
+      await releaseWorkerSlot(booking.workerUserId, { wasActive: true, completed: false });
+    }
 
     emitBookingUpdate([booking.customerId.toString(), booking.workerUserId.toString()], {
       id: booking._id.toString(),
@@ -283,6 +300,12 @@ bookingRouter.patch(
       updatedAt: booking.updatedAt.toISOString(),
     });
 
+    try {
+      const cachedLoc = await redis.get(`booking:loc:${booking._id.toString()}`);
+      if (cachedLoc) {
+        (booking as any).liveWorkerLocation = JSON.parse(cachedLoc);
+      }
+    } catch {}
     res.json({ success: true, data: { booking } });
   })
 );
@@ -384,8 +407,17 @@ bookingRouter.post(
       );
     }
     const updatedAt = new Date().toISOString();
-    booking.liveWorkerLocation = { lat, lng, updatedAt };
-    await booking.save();
+    const locPayload = { lat, lng, updatedAt };
+    await redis.set(`booking:loc:${booking._id.toString()}`, JSON.stringify(locPayload), "EX", 900);
+    const io = getIO();
+    if (io) {
+      io.to(`booking:${booking._id.toString()}`).emit("booking:location", {
+        bookingId: booking._id.toString(),
+        lat,
+        lng,
+        updatedAt,
+      });
+    }
     emitBookingLocation([booking.customerId.toString(), booking.workerUserId.toString()], {
       bookingId: booking._id.toString(),
       lat,
@@ -397,8 +429,10 @@ bookingRouter.post(
 );
 
 const warrantyActionSchema = z.object({
-  action: z.enum(["claim", "resolve", "refuse"]),
+  action: z.enum(["claim", "commit_return", "resolve", "refuse", "report_late"]),
   reason: z.string().trim().min(3).max(300).optional(),
+  returnEtaMinutes: z.number().int().min(5).max(4320).optional(),
+  proofUrls: z.array(z.string().trim().url()).max(5).optional(),
 });
 
 // 8. Persistent Warranty Claim / Resolve / Refuse: POST /api/v1/bookings/:id/warranty
@@ -409,7 +443,7 @@ bookingRouter.post(
     if (!mongoose.isValidObjectId(req.params.id)) {
       throw new AppError("Invalid booking ID", 400, "INVALID_ID");
     }
-    const { action, reason } = warrantyActionSchema.parse(req.body);
+    const { action, reason, returnEtaMinutes, proofUrls } = warrantyActionSchema.parse(req.body);
     const booking = await BookingModel.findById(req.params.id);
     if (!booking) {
       throw new AppError("Booking not found", 404, "BOOKING_NOT_FOUND");
@@ -425,24 +459,59 @@ bookingRouter.post(
       throw new AppError("Access denied", 403, "FORBIDDEN");
     }
 
-    const hours = booking.warrantyHours ?? 24;
-    const expiresAtMs = new Date(booking.updatedAt).getTime() + hours * 3600 * 1000;
+    const hours = booking.warrantyHoursSnapshot ?? booking.warrantyHours ?? RULES.warranty.defaultHours;
+    const baseCompleted = booking.completedAt ? new Date(booking.completedAt) : new Date(booking.updatedAt);
+    const expiryDate = booking.warrantyEndsAt ? new Date(booking.warrantyEndsAt) : getWarrantyExpiryDate(baseCompleted, hours);
+    const currentClaimStatus = booking.warrantyClaim?.status ?? "NONE";
 
     if (action === "claim") {
       if (!isCustomer) {
         throw new AppError("Sirf customer warranty claim file kar sakta hai", 403, "FORBIDDEN");
       }
-      if (Date.now() > expiresAtMs) {
+      if (hours <= 0 || Date.now() > expiryDate.getTime()) {
         throw new AppError("Warranty window khatam ho chuki hai", 400, "WARRANTY_EXPIRED");
+      }
+      if (currentClaimStatus === "OPEN") {
+        throw new AppError("Ek waqt mein sirf ek OPEN warranty claim ho sakta hai", 409, "CLAIM_ALREADY_OPEN");
       }
       booking.warrantyClaim = {
         status: "OPEN",
         reason: reason || "Issue reported within warranty period",
+        proofUrls: proofUrls ?? [],
         claimedAt: new Date().toISOString(),
+      };
+    } else if (action === "commit_return") {
+      if (!isWorker) {
+        throw new AppError("Sirf worker return visit time commit kar sakta hai", 403, "FORBIDDEN");
+      }
+      if (currentClaimStatus !== "OPEN") {
+        throw new AppError("Return visit sirf OPEN warranty claim par set ho sakta hai", 409, "INVALID_WARRANTY_STATE");
+      }
+      const etaMin = returnEtaMinutes ?? 60;
+      booking.warrantyClaim = {
+        ...(booking.warrantyClaim || { status: "OPEN" }),
+        status: "OPEN",
+        returnEtaMinutes: etaMin,
+        returnScheduledAt: new Date(Date.now() + etaMin * 60000).toISOString(),
+        reportedLate: false,
+      };
+    } else if (action === "report_late") {
+      if (!isCustomer) {
+        throw new AppError("Sirf customer late warranty visit report kar sakta hai", 403, "FORBIDDEN");
+      }
+      if (currentClaimStatus !== "OPEN") {
+        throw new AppError("Late warranty visit sirf OPEN claim par report ho sakta hai", 409, "INVALID_WARRANTY_STATE");
+      }
+      booking.warrantyClaim = {
+        ...(booking.warrantyClaim || { status: "OPEN" }),
+        reportedLate: true,
       };
     } else if (action === "resolve") {
       if (!isWorker) {
         throw new AppError("Sirf worker warranty claim resolve kar sakta hai", 403, "FORBIDDEN");
+      }
+      if (currentClaimStatus !== "OPEN") {
+        throw new AppError("Sirf OPEN warranty claim resolve ho sakta hai", 409, "INVALID_WARRANTY_STATE");
       }
       booking.warrantyClaim = {
         ...(booking.warrantyClaim || { status: "OPEN" }),
@@ -452,6 +521,9 @@ bookingRouter.post(
     } else {
       if (!isWorker) {
         throw new AppError("Sirf worker warranty claim refuse kar sakta hai", 403, "FORBIDDEN");
+      }
+      if (currentClaimStatus !== "OPEN") {
+        throw new AppError("Sirf OPEN warranty claim refuse ho sakta hai", 409, "INVALID_WARRANTY_STATE");
       }
       if (!reason || reason.trim().length < 3) {
         throw new AppError("Warranty refuse karne ki wajah likhna zaroori hai", 400, "REASON_REQUIRED");

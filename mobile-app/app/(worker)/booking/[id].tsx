@@ -1,3 +1,6 @@
+import { evaluateTargetTiming } from "../../../src/utils/bookingTiming";
+import { StatusPill } from "../../../src/ui/StatusPill";
+import { CountdownBadge } from "../../../src/ui/CountdownBadge";
 import React, { useEffect, useState } from "react";
 import {
   View,
@@ -44,6 +47,7 @@ export default function WorkerJobDetailScreen() {
   const [showDeclinePicker, setShowDeclinePicker] = useState(false);
   const [declineReason, setDeclineReason] = useState<string>(DECLINE_REASONS[0]);
   const [warrantyRefuseText, setWarrantyRefuseText] = useState("");
+  const [returnEtaMin, setReturnEtaMin] = useState<number>(60);
 
   const jobQuery = useQuery({
     queryKey: ["booking-detail", id],
@@ -58,7 +62,7 @@ export default function WorkerJobDetailScreen() {
   });
 
   const warrantyMutation = useMutation({
-    mutationFn: (payload: { action: "resolve" | "refuse"; reason?: string }) =>
+    mutationFn: (payload: { action: "commit_return" | "resolve" | "refuse"; reason?: string; returnEtaMinutes?: number }) =>
       updateBookingWarranty(id!, payload),
     onSuccess: async () => {
       setErrorMsg(null);
@@ -100,6 +104,28 @@ export default function WorkerJobDetailScreen() {
     },
   });
 
+  // Broadcast live GPS strictly while THIS single booking is ON_THE_WAY
+  useEffect(() => {
+    const currentStatus = jobQuery.data?.booking?.status;
+    if (!id || currentStatus !== "ON_THE_WAY") return;
+    let active = true;
+    const pushGps = async () => {
+      const coords = await getCurrentOrFallbackCoords();
+      if (!active || !coords.isLiveGps) return;
+      try {
+        await postLiveWorkerLocation(id, { lat: coords.lat, lng: coords.lng });
+      } catch {
+        // ignore transient network error
+      }
+    };
+    void pushGps();
+    const timer = setInterval(() => void pushGps(), 8000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [id, jobQuery.data?.booking?.status]);
+
   if (jobQuery.isLoading) {
     return (
       <View style={styles.center}>
@@ -123,27 +149,6 @@ export default function WorkerJobDetailScreen() {
   const custName = customer?.fullName || "Customer";
   const custAvatar = customer?.avatarUrl || "";
   const custPhone = customer?.phoneNumber || "Accept ke baad show hoga";
-
-  // Broadcast live GPS strictly while THIS single booking is ON_THE_WAY
-  useEffect(() => {
-    if (!id || job?.status !== "ON_THE_WAY") return;
-    let active = true;
-    const pushGps = async () => {
-      const coords = await getCurrentOrFallbackCoords();
-      if (!active || !coords.isLiveGps) return;
-      try {
-        await postLiveWorkerLocation(id, { lat: coords.lat, lng: coords.lng });
-      } catch {
-        // ignore transient network error
-      }
-    };
-    void pushGps();
-    const timer = setInterval(() => void pushGps(), 8000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [id, job?.status]);
 
   const list = allBookingsQuery.data ?? [];
   const activeJobsCount = list.filter(
@@ -318,6 +323,27 @@ export default function WorkerJobDetailScreen() {
         </View>
       ) : null}
 
+      {(() => {
+        if (!job.commitment || !["ACCEPTED", "ON_THE_WAY"].includes(job.status)) return null;
+        const targetIso =
+          job.commitment.scheduledForIso ||
+          new Date(
+            new Date(job.updatedAt).getTime() +
+              (job.commitment.etaMinutes ?? 30) * 60000
+          ).toISOString();
+        const timing = evaluateTargetTiming(targetIso);
+        if (timing.status === "LATE") {
+          return (
+            <View style={styles.card}>
+              <Text style={styles.errorText}>
+                Late Alert: Aap committed arrival time se {timing.minutesRemainingOrLate} min late hain. Customer ko update dein ya jaldi arrive karein.
+              </Text>
+            </View>
+          );
+        }
+        return <CountdownBadge targetIso={targetIso} prefix="Arrival Target" />;
+      })()}
+
       {job.status === "ACCEPTED" ? (
         <View style={{ gap: 10 }}>
           <TouchableOpacity
@@ -369,6 +395,26 @@ export default function WorkerJobDetailScreen() {
           ) : null}
           {job.warrantyClaim.status === "OPEN" ? (
             <View style={{ gap: 8 }}>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {[30, 60, 120].map((mins) => (
+                  <TouchableOpacity
+                    key={mins}
+                    style={[{ flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: "center", backgroundColor: "#1e293b" }, returnEtaMin === mins && styles.completeBtn]}
+                    onPress={() => setReturnEtaMin(mins)}
+                  >
+                    <Text style={styles.acceptText}>+{mins}m</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <TouchableOpacity
+                style={styles.acceptBtn}
+                onPress={() =>
+                  warrantyMutation.mutate({ action: "commit_return", returnEtaMinutes: returnEtaMin })
+                }
+                disabled={warrantyMutation.isPending}
+              >
+                <Text style={styles.acceptText}>Commit Return Visit (+{returnEtaMin}m)</Text>
+              </TouchableOpacity>
               <TouchableOpacity
                 style={styles.completeBtn}
                 onPress={() => warrantyMutation.mutate({ action: "resolve" })}

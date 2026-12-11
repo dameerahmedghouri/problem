@@ -12,6 +12,8 @@ import { workerRouter } from "./modules/workers/worker.routes";
 import { bookingRouter } from "./modules/bookings/booking.routes";
 import { reviewRouter } from "./modules/reviews/review.routes";
 import { errorHandler } from "./shared/middleware/errorHandler";
+import { RULES } from "./domain/rules/rules";
+import { notificationRouter } from "./domain/notifications/outbox";
 
 export function createApp() {
   const app = express();
@@ -45,6 +47,9 @@ export function createApp() {
   });
 
   app.use("/api/v1", apiLimiter);
+  app.get("/api/v1/config/rules", (_req, res) => {
+    res.json({ success: true, data: { rules: RULES, version: RULES.version } });
+  });
   app.use("/api/v1/auth", authLimiter, authRouter);
   app.use("/api/v1/media", mediaRoutes);
   app.use("/api/v1/media", profileMediaRoutes);
@@ -52,6 +57,7 @@ export function createApp() {
   app.use("/api/v1/workers", workerRouter);
   app.use("/api/v1/bookings", bookingRouter);
   app.use("/api/v1/reviews", reviewRouter);
+  app.use("/api/v1/notifications", notificationRouter);
   app.use(errorHandler);
 
   return app;

@@ -38,14 +38,25 @@ export interface IBooking extends Document {
     updatedAt: string;
   };
   status: BookingStatus;
+  completedAt?: Date;
+  warrantyEndsAt?: Date;
+  warrantyHoursSnapshot?: number;
   cancellationReason?: string;
   cancelledBy?: "customer" | "worker";
+  cancelKind?: "CUSTOMER_CANCEL" | "WORKER_DECLINE" | "WORKER_CANCEL_AFTER_ACCEPT";
+  acceptedAt?: Date;
   noShowReported?: boolean;
+  lateFlaggedAt?: Date;
+  escalatedAt?: Date;
   warrantyHours?: number;
   warrantyClaim?: {
     status: "NONE" | "OPEN" | "RESOLVED" | "REFUSED";
     reason?: string;
     refusalReason?: string;
+    proofUrls?: string[];
+    returnEtaMinutes?: number;
+    returnScheduledAt?: string;
+    reportedLate?: boolean;
     claimedAt?: string;
     resolvedAt?: string;
   };
@@ -81,14 +92,24 @@ const bookingSchema = new Schema<IBooking>(
       updatedAt: { type: String },
     },
     status: { type: String, enum: BOOKING_STATUSES, default: "PENDING", index: true },
+    completedAt: { type: Date },
+    warrantyEndsAt: { type: Date },
+    warrantyHoursSnapshot: { type: Number, default: 24, min: 0, max: 720 },
     cancellationReason: { type: String, trim: true, maxlength: 250 },
     cancelledBy: { type: String, enum: ["customer", "worker"] },
+    cancelKind: { type: String, enum: ["CUSTOMER_CANCEL", "WORKER_DECLINE", "WORKER_CANCEL_AFTER_ACCEPT"] },
+    acceptedAt: { type: Date },
     noShowReported: { type: Boolean, default: false },
+    lateFlaggedAt: { type: Date },
+    escalatedAt: { type: Date },
     warrantyHours: { type: Number, default: 24, min: 0, max: 720 },
     warrantyClaim: {
       status: { type: String, enum: ["NONE", "OPEN", "RESOLVED", "REFUSED"], default: "NONE" },
       reason: { type: String, trim: true, maxlength: 300 },
       refusalReason: { type: String, trim: true, maxlength: 300 },
+      returnEtaMinutes: { type: Number, min: 5, max: 4320 },
+      returnScheduledAt: { type: String, trim: true },
+      reportedLate: { type: Boolean, default: false },
       claimedAt: { type: String },
       resolvedAt: { type: String },
     },
