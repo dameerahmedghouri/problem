@@ -226,13 +226,21 @@ bookingRouter.patch(
     }
 
     let nextStatus: BookingStatus;
+    let reservedSlot = false;
+    const prevStatus: BookingStatus = booking.status;
 
     if (action === "accept") {
       if (!isWorker || booking.status !== "PENDING") {
         throw new AppError("Only the assigned worker can accept a PENDING booking", 400, "INVALID_TRANSITION");
       }
+      if (!commitment || (!commitment.etaMinutes && !commitment.scheduledForIso)) {
+        throw new AppError("Arrival ETA or scheduled time is required to accept a booking", 400, "ETA_REQUIRED");
+      }
+      await reserveWorkerSlotAtomically(booking.workerUserId);
+      reservedSlot = true;
       nextStatus = "ACCEPTED";
-      if (commitment) booking.commitment = commitment;
+      booking.acceptedAt = new Date();
+      booking.commitment = commitment;
     } else if (action === "on_the_way") {
       if (!isWorker || (booking.status !== "ACCEPTED" && booking.status !== "ON_THE_WAY")) {
         throw new AppError("Only an ACCEPTED booking can transition to ON_THE_WAY", 400, "INVALID_TRANSITION");
@@ -259,6 +267,13 @@ bookingRouter.patch(
       nextStatus = "COMPLETED";
     } else {
       // cancel
+      if (isCustomer) {
+        booking.cancelKind = "CUSTOMER_CANCEL";
+      } else if (prevStatus === "PENDING") {
+        booking.cancelKind = "WORKER_DECLINE";
+      } else {
+        booking.cancelKind = "WORKER_CANCEL_AFTER_ACCEPT";
+      }
       if (booking.status === "COMPLETED" || booking.status === "CANCELLED") {
         throw new AppError("Completed or cancelled bookings cannot be cancelled", 400, "INVALID_TRANSITION");
       }

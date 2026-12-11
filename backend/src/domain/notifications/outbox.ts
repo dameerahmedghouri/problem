@@ -1,8 +1,8 @@
 import { Router } from "express";
 import mongoose, { type Types } from "mongoose";
 import { NotificationModel } from "./notification.model";
-import { requireAuth } from "../../shared/middleware/auth";
-import { asyncHandler } from "../../shared/utils/asyncHandler";
+import { requireAuth } from "../../shared/middleware/auth.middleware";
+import { asyncHandler } from "../../shared/middleware/asyncHandler";
 import { getIO } from "../../realtime/socket";
 
 export async function dispatchNotification(params: {

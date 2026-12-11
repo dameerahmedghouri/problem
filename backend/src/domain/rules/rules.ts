@@ -45,3 +45,94 @@ export const RULES = {
 export function getWarrantyExpiryDate(completedAt: Date, warrantyHours: number): Date {
   return new Date(completedAt.getTime() + Math.max(0, warrantyHours) * 3600 * 1000);
 }
+
+export type BookingTransitionAction = "accept" | "decline" | "on_the_way" | "start" | "complete" | "cancel";
+export type WarrantyTransitionAction = "claim" | "commit_return" | "report_late" | "resolve" | "refuse";
+
+export function canTransitionBooking(
+  currentStatus: string,
+  action: BookingTransitionAction,
+  actorRole: "customer" | "worker"
+): { allowed: boolean; reason?: string } {
+  if (action === "accept" || action === "decline") {
+    if (actorRole !== "worker") return { allowed: false, reason: "FORBIDDEN" };
+    return currentStatus === "PENDING"
+      ? { allowed: true }
+      : { allowed: false, reason: "INVALID_STATE" };
+  }
+  if (action === "on_the_way") {
+    if (actorRole !== "worker") return { allowed: false, reason: "FORBIDDEN" };
+    return currentStatus === "ACCEPTED"
+      ? { allowed: true }
+      : { allowed: false, reason: "INVALID_STATE" };
+  }
+  if (action === "start") {
+    if (actorRole !== "worker") return { allowed: false, reason: "FORBIDDEN" };
+    return currentStatus === "ACCEPTED" || currentStatus === "ON_THE_WAY"
+      ? { allowed: true }
+      : { allowed: false, reason: "INVALID_STATE" };
+  }
+  if (action === "complete") {
+    if (actorRole !== "worker") return { allowed: false, reason: "FORBIDDEN" };
+    return currentStatus === "IN_PROGRESS"
+      ? { allowed: true }
+      : { allowed: false, reason: "INVALID_STATE" };
+  }
+  if (action === "cancel") {
+    if (actorRole === "customer") {
+      return ["PENDING", "ACCEPTED", "ON_THE_WAY"].includes(currentStatus)
+        ? { allowed: true }
+        : { allowed: false, reason: "INVALID_STATE" };
+    }
+    return ["PENDING", "ACCEPTED", "ON_THE_WAY", "IN_PROGRESS"].includes(currentStatus)
+      ? { allowed: true }
+      : { allowed: false, reason: "INVALID_STATE" };
+  }
+  return { allowed: false, reason: "UNKNOWN_ACTION" };
+}
+
+export function canTransitionWarrantyClaim(params: {
+  bookingStatus: string;
+  currentClaimStatus: "NONE" | "OPEN" | "RESOLVED" | "REFUSED";
+  action: WarrantyTransitionAction;
+  actorRole: "customer" | "worker";
+  nowMs: number;
+  warrantyEndsAtMs: number;
+  warrantyHours: number;
+  claimsUsed?: number;
+}): { allowed: boolean; code?: string } {
+  const {
+    bookingStatus,
+    currentClaimStatus,
+    action,
+    actorRole,
+    nowMs,
+    warrantyEndsAtMs,
+    warrantyHours,
+    claimsUsed = 0,
+  } = params;
+
+  if (bookingStatus !== "COMPLETED") {
+    return { allowed: false, code: "BOOKING_NOT_COMPLETED" };
+  }
+
+  if (action === "claim") {
+    if (actorRole !== "customer") return { allowed: false, code: "FORBIDDEN" };
+    if (warrantyHours <= 0 || nowMs > warrantyEndsAtMs) return { allowed: false, code: "WARRANTY_EXPIRED" };
+    if (claimsUsed >= RULES.warranty.claimCap) return { allowed: false, code: "CLAIM_CAP_REACHED" };
+    if (currentClaimStatus === "OPEN") return { allowed: false, code: "CLAIM_ALREADY_OPEN" };
+    return { allowed: true };
+  }
+
+  if (action === "report_late") {
+    if (actorRole !== "customer") return { allowed: false, code: "FORBIDDEN" };
+    return currentClaimStatus === "OPEN" ? { allowed: true } : { allowed: false, code: "INVALID_WARRANTY_STATE" };
+  }
+
+  if (action === "commit_return" || action === "resolve" || action === "refuse") {
+    if (actorRole !== "worker") return { allowed: false, code: "FORBIDDEN" };
+    return currentClaimStatus === "OPEN" ? { allowed: true } : { allowed: false, code: "INVALID_WARRANTY_STATE" };
+  }
+
+  return { allowed: false, code: "UNKNOWN_ACTION" };
+}

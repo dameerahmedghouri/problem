@@ -38,7 +38,7 @@ export function getMaxSlotsFromStats(stats: Pick<IWorkerStats, "completedCount" 
   tier: string;
   maxSlots: number;
 } {
-  let allowedTier = RULES.slots.tiers[0];
+  let allowedTier: { tier: string; minCompleted: number; minReliability: number; max: number } = RULES.slots.tiers[0];
   for (const t of RULES.slots.tiers) {
     if (stats.completedCount >= t.minCompleted && stats.reliability >= t.minReliability) {
       allowedTier = t;
